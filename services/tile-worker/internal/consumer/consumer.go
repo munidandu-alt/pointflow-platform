@@ -4,6 +4,7 @@ package consumer
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
@@ -12,7 +13,7 @@ import (
 	"github.com/munidandu-alt/pointflow-platform/services/tile-worker/internal/events"
 )
 
-// ErrNotImplemented marks the human-owned TODO stub in this package.
+// ErrNotImplemented is kept for API compatibility; Run no longer returns it.
 var ErrNotImplemented = errors.New("not implemented")
 
 // Reader is the subset of *kafka.Reader the loop needs (fakeable in tests). Configure the real reader
@@ -69,26 +70,97 @@ func New(reader Reader, results, dlq Writer, proc Processor, log *slog.Logger) *
 	}
 }
 
-// Run consumes pointflow.survey.uploaded until ctx is cancelled.
+// Run consumes pointflow.survey.uploaded until ctx is cancelled, then returns nil.
 //
-// TODO(human): implement (c) the Kafka consumer loop.
-//
-// Required behaviour (pinned by consumer_test.go):
-//  1. Loop: msg, err := c.reader.FetchMessage(ctx). If ctx is done (errors.Is(err, context.Canceled)
-//     or ctx.Err() != nil) return nil — a clean shutdown. Any other fetch error: return it.
-//  2. Decode with decodeSurveyUploaded(msg). On error the message is poison: send
-//     buildDLQMessage(msg, err, 1, c.now()) to c.dlq, then commit. No retries.
-//  3. Otherwise try up to c.retry.MaxAttempts (3) times:
-//     results, err := c.proc.Process(ctx, survey); if ok, c.results.WriteMessages(ctx, encodeResults(results)...).
-//     Between failed attempts wait c.sleep(ctx, c.retry.backoff(attempt)) — attempt is 1-based, so the
-//     waits are backoff(1)=500ms then backoff(2)=1s. Return promptly if ctx is cancelled while waiting
-//     (do NOT commit and do NOT dead-letter in that case: the message will be redelivered).
-//  4. If every attempt failed: c.dlq.WriteMessages(ctx, buildDLQMessage(msg, lastErr, attempts, c.now())).
-//  5. Manual offset commit: c.reader.CommitMessages(ctx, msg) ONLY after the results or the DLQ record
-//     were written successfully (at-least-once). If the DLQ write itself fails, return that error
-//     without committing so the message is redelivered after restart.
-//  6. Log each failure with c.log (surveyId, attempt, error).
+// Each message is processed with up to c.retry.MaxAttempts tries and exponential backoff between
+// them. Its tile results go to pointflow.tile.processed; a message that keeps failing, or cannot be
+// decoded, goes to pointflow.tile.dlq. The offset is committed manually, and only once the results
+// or the DLQ record were written (at-least-once delivery). If the DLQ write or the commit fails, Run
+// returns the error without committing, so the message is redelivered after a restart.
 func (c *Consumer) Run(ctx context.Context) error {
-	_ = ctx
-	return ErrNotImplemented
+	for {
+		msg, err := c.reader.FetchMessage(ctx)
+		if err != nil {
+			if ctx.Err() != nil || errors.Is(err, context.Canceled) {
+				return nil
+			}
+			return fmt.Errorf("fetch %s: %w", events.TopicSurveyUploaded, err)
+		}
+
+		if err := c.handle(ctx, msg); err != nil {
+			if ctx.Err() != nil {
+				return nil // shutting down: the uncommitted message will be redelivered
+			}
+			return err
+		}
+
+		if err := c.reader.CommitMessages(ctx, msg); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return fmt.Errorf("commit %s/%d@%d: %w", msg.Topic, msg.Partition, msg.Offset, err)
+		}
+	}
+}
+
+// handle processes one message and writes either its results or a DLQ record. A nil return means
+// the message is done and its offset may be committed.
+func (c *Consumer) handle(ctx context.Context, msg kafka.Message) error {
+	survey, err := decodeSurveyUploaded(msg)
+	if err != nil {
+		c.log.Error("poison message, dead-lettering",
+			"key", string(msg.Key), "partition", msg.Partition, "offset", msg.Offset, "error", err)
+		return c.deadLetter(ctx, msg, err, 1)
+	}
+
+	attempts := max(1, c.retry.MaxAttempts)
+	var lastErr error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		if lastErr = c.processOnce(ctx, survey); lastErr == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err() // cancelled mid-attempt: neither commit nor dead-letter
+		}
+		c.log.Warn("processing survey failed",
+			"surveyId", survey.SurveyID, "attempt", attempt, "maxAttempts", attempts, "error", lastErr)
+		if attempt < attempts {
+			if err := c.sleep(ctx, c.retry.backoff(attempt)); err != nil {
+				return err
+			}
+		}
+	}
+
+	c.log.Error("retries exhausted, dead-lettering",
+		"surveyId", survey.SurveyID, "attempts", attempts, "error", lastErr)
+	return c.deadLetter(ctx, msg, lastErr, attempts)
+}
+
+// processOnce runs the processor and publishes its tile results.
+func (c *Consumer) processOnce(ctx context.Context, survey events.SurveyUploaded) error {
+	results, err := c.proc.Process(ctx, survey)
+	if err != nil {
+		return err
+	}
+	msgs, err := encodeResults(results)
+	if err != nil {
+		return err
+	}
+	if len(msgs) == 0 {
+		return nil
+	}
+	if err := c.results.WriteMessages(ctx, msgs...); err != nil {
+		return fmt.Errorf("write %s: %w", events.TopicTileProcessed, err)
+	}
+	return nil
+}
+
+// deadLetter writes msg to pointflow.tile.dlq with the contract's dlq.* headers.
+func (c *Consumer) deadLetter(ctx context.Context, msg kafka.Message, cause error, attempts int) error {
+	if err := c.dlq.WriteMessages(ctx, buildDLQMessage(msg, cause, attempts, c.now())); err != nil {
+		c.log.Error("dead-letter write failed",
+			"key", string(msg.Key), "partition", msg.Partition, "offset", msg.Offset, "error", err)
+		return fmt.Errorf("write %s: %w", events.TopicTileDLQ, err)
+	}
+	return nil
 }
