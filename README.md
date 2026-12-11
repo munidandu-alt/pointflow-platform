@@ -52,6 +52,9 @@ make down
 
 All credentials above are **local dev only**.
 
+Local LiDAR files: put them in `./data/dales/` (git-ignored); the `tile-worker` container sees them
+read-only at `/data/dales`.
+
 ### Make targets
 
 | Target | What it does |
@@ -103,8 +106,9 @@ Each stub's doc comment is the spec. Run `go test ./internal/... -v` to watch th
 
 ## MinIO images
 
-MinIO stopped publishing the `minio/minio` and `minio/mc` images (Docker Hub and Quay), so the pinned
-defaults no longer pull. Every reference is overridable — set these to an S3-compatible MinIO build you trust:
+MinIO stopped publishing the `minio/minio` and `minio/mc` images (Docker Hub and Quay). PointFlow uses
+the community-maintained Pigsty builds, pinned: `pgsty/minio:RELEASE.2026-08-04T00-00-00Z` and
+`pgsty/mc:RELEASE.2026-12-07T07-00-00Z` (drop-in: same entrypoint and API). Every reference is overridable:
 
 | Where | Variable |
 |---|---|

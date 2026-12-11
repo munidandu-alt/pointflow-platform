@@ -24,7 +24,7 @@ import (
 // Kafka module supports. Override either with env vars.
 const (
 	defaultKafkaImage = "confluentinc/confluent-local:7.8.0"
-	defaultMinioImage = "minio/minio:RELEASE.2025-09-07T16-13-09Z"
+	defaultMinioImage = "pgsty/minio:RELEASE.2026-08-04T00-00-00Z"
 )
 
 const (

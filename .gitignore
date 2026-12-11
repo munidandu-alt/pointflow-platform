@@ -27,8 +27,9 @@ services/tile-worker/bin/
 *.test
 coverage.out
 
-# local data
+# local data (LiDAR files stay on disk, never in git)
 .seed/
+data/
 *.las
 !**/testdata/*.las
 

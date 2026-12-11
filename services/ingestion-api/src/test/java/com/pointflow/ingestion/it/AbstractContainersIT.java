@@ -25,7 +25,7 @@ abstract class AbstractContainersIT {
 
     /** Override with TC_MINIO_IMAGE (any S3-compatible MinIO build). */
     static final MinIOContainer MINIO = new MinIOContainer(DockerImageName.parse(
-            System.getenv().getOrDefault("TC_MINIO_IMAGE", "minio/minio:RELEASE.2025-09-07T16-13-09Z"))
+            System.getenv().getOrDefault("TC_MINIO_IMAGE", "pgsty/minio:RELEASE.2026-08-04T00-00-00Z"))
             .asCompatibleSubstituteFor("minio/minio"));
 
     static {
