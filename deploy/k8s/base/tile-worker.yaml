@@ -1,0 +1,39 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: tile-worker
+  namespace: pointflow
+  labels:
+    app.kubernetes.io/name: tile-worker
+spec:
+  replicas: 1 # scale up to the partition count of pointflow.survey.uploaded (3)
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: tile-worker
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: tile-worker
+    spec:
+      serviceAccountName: tile-worker
+      terminationGracePeriodSeconds: 60 # let an in-flight survey finish before SIGKILL
+      securityContext:
+        runAsNonRoot: true
+      containers:
+        - name: tile-worker
+          image: pointflow/tile-worker:latest
+          envFrom:
+            - configMapRef:
+                name: pointflow-config
+          env:
+            - name: WORKERS
+              value: "2"
+          resources:
+            requests:
+              cpu: 500m
+              memory: 512Mi
+            limits:
+              memory: 2Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true

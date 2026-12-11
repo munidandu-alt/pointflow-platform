@@ -1,0 +1,77 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ingestion-api
+  namespace: pointflow
+  labels:
+    app.kubernetes.io/name: ingestion-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ingestion-api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ingestion-api
+    spec:
+      serviceAccountName: ingestion-api
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+        - name: ingestion-api
+          image: pointflow/ingestion-api:latest
+          ports:
+            - name: http
+              containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: pointflow-config
+          env:
+            - name: SPRING_DATASOURCE_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: pointflow-db
+                  key: password
+            # Real S3 via IRSA: blank endpoint/keys => AWS default credentials chain.
+            - name: POINTFLOW_S3_ENDPOINT
+              value: ""
+            - name: POINTFLOW_S3_PUBLIC_ENDPOINT
+              value: ""
+            - name: POINTFLOW_S3_ACCESS_KEY
+              value: ""
+            - name: POINTFLOW_S3_SECRET_KEY
+              value: ""
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: http
+            initialDelaySeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: http
+            initialDelaySeconds: 30
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: ingestion-api
+  namespace: pointflow
+spec:
+  selector:
+    app.kubernetes.io/name: ingestion-api
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

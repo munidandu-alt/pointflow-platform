@@ -1,0 +1,15 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: pointflow
+  namespace: argocd
+spec:
+  description: PointFlow platform
+  sourceRepos:
+    - https://github.com/munidandu-alt/pointflow-platform.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: pointflow
+  clusterResourceWhitelist:
+    - group: ""
+      kind: Namespace

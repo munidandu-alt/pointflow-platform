@@ -1,0 +1,40 @@
+# secrets — never commit (see AGENTS.md)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.aws/
+credentials
+
+# terraform
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+*.tfvars
+!*.tfvars.example
+crash.log
+.terraform.lock.hcl.bak
+
+# java
+services/ingestion-api/target/
+.mvn/wrapper/maven-wrapper.jar
+
+# go
+services/tile-worker/bin/
+*.test
+coverage.out
+
+# local data
+.seed/
+*.las
+!**/testdata/*.las
+
+# editors / os
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db

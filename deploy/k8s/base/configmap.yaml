@@ -1,0 +1,15 @@
+# Non-secret settings. Secrets (DB password) come from the `pointflow-db` Secret, which is created
+# out-of-band (e.g. External Secrets Operator syncing the RDS Secrets Manager secret) — never committed.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pointflow-config
+  namespace: pointflow
+data:
+  KAFKA_BROKERS: kafka.kafka.svc:9092
+  SPRING_KAFKA_BOOTSTRAP_SERVERS: kafka.kafka.svc:9092
+  SPRING_DATASOURCE_URL: jdbc:postgresql://postgres.pointflow.svc:5432/pointflow
+  SPRING_DATASOURCE_USERNAME: pointflow
+  POINTFLOW_S3_BUCKET: pointflow-raw
+  POINTFLOW_S3_REGION: ap-southeast-2
+  AWS_REGION: ap-southeast-2

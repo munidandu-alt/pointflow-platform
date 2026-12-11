@@ -1,0 +1,13 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+# CI (.github/workflows/ci-cd.yml) rewrites these with `kustomize edit set image` on every main build;
+# ArgoCD then syncs the change (GitOps). AWS_ACCOUNT_ID is replaced by CI.
+images:
+  - name: pointflow/ingestion-api
+    newName: AWS_ACCOUNT_ID.dkr.ecr.ap-southeast-2.amazonaws.com/pointflow/ingestion-api
+    newTag: latest
+  - name: pointflow/tile-worker
+    newName: AWS_ACCOUNT_ID.dkr.ecr.ap-southeast-2.amazonaws.com/pointflow/tile-worker
+    newTag: latest

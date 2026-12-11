@@ -1,0 +1,55 @@
+spring:
+  application:
+    name: ingestion-api
+  datasource:
+    url: jdbc:postgresql://localhost:5432/pointflow
+    username: pointflow
+    password: pointflow   # dev-only default; overridden by env/secrets in AWS
+  flyway:
+    enabled: true
+  mvc:
+    problemdetails:
+      enabled: true
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+    deserialization:
+      fail-on-unknown-properties: false
+  kafka:
+    bootstrap-servers: localhost:29092   # host listener; containers use kafka:9092
+    producer:
+      acks: all
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      properties:
+        enable.idempotence: true
+    consumer:
+      group-id: ingestion-api
+      auto-offset-reset: earliest
+      enable-auto-commit: false
+      key-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+      value-deserializer: org.apache.kafka.common.serialization.StringDeserializer
+    listener:
+      ack-mode: record
+
+server:
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+pointflow:
+  s3:
+    bucket: pointflow-raw
+    region: ap-southeast-2
+    # Leave endpoint/public-endpoint/access-key/secret-key empty in AWS to use the
+    # real S3 endpoint and the ECS task role (DefaultCredentialsProvider).
+    endpoint: http://localhost:9000
+    public-endpoint: http://localhost:9000
+    access-key: minioadmin   # dev-only (MinIO)
+    secret-key: minioadmin   # dev-only (MinIO)
+    path-style: true
+    presign-ttl: 15m

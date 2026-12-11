@@ -1,0 +1,48 @@
+#!/bin/sh
+# ----------------------------------------------------------------------------
+# Maven Wrapper (script-only). Downloads the Maven distribution pinned in
+# .mvn/wrapper/maven-wrapper.properties, verifies its SHA-512, caches it under
+# ${MAVEN_USER_HOME:-~/.m2}/wrapper/dists and runs it with the given arguments.
+# ----------------------------------------------------------------------------
+set -eu
+
+BASEDIR=$(cd "$(dirname "$0")" && pwd)
+PROPS="$BASEDIR/.mvn/wrapper/maven-wrapper.properties"
+prop() { sed -n "s/^$1=//p" "$PROPS" | tr -d '\r'; }
+
+url=$(prop distributionUrl)
+sha=$(prop distributionSha512Sum)
+name=$(basename "$url" -bin.zip)
+dist_root="${MAVEN_USER_HOME:-$HOME/.m2}/wrapper/dists/$name"
+mvn_home="$dist_root/$name"
+
+if [ ! -f "$mvn_home/bin/mvn" ]; then
+  mkdir -p "$dist_root"
+  tmp="$dist_root/$name.zip.part"
+  echo "mvnw: downloading $url" >&2
+  if command -v curl >/dev/null 2>&1; then
+    curl -fsSL -o "$tmp" "$url"
+  elif command -v wget >/dev/null 2>&1; then
+    wget -q -O "$tmp" "$url"
+  else
+    echo "mvnw: need curl or wget" >&2; exit 1
+  fi
+  if [ -n "$sha" ]; then
+    actual=$( (sha512sum "$tmp" 2>/dev/null || shasum -a 512 "$tmp") | cut -d' ' -f1)
+    if [ "$actual" != "$sha" ]; then
+      rm -f "$tmp"; echo "mvnw: SHA-512 mismatch for $url" >&2; exit 1
+    fi
+  fi
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -q -o "$tmp" -d "$dist_root"
+  elif command -v jar >/dev/null 2>&1; then
+    (cd "$dist_root" && jar xf "$tmp")
+  else
+    tar -xf "$tmp" -C "$dist_root"
+  fi
+  rm -f "$tmp"
+fi
+
+MAVEN_PROJECTBASEDIR="$BASEDIR"
+export MAVEN_PROJECTBASEDIR
+exec sh "$mvn_home/bin/mvn" "$@"

@@ -1,0 +1,136 @@
+name: ci-cd
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  AWS_REGION: ap-southeast-2
+  # Override the S3-compatible image used by Testcontainers (repository variable), see README.
+  TC_MINIO_IMAGE: ${{ vars.TC_MINIO_IMAGE }}
+
+jobs:
+  test-java:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/ingestion-api
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Unit + Testcontainers integration tests
+        run: ./mvnw -B verify
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: java-test-reports
+          path: services/ingestion-api/target/*-reports/
+
+  test-go:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: services/tile-worker
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: services/tile-worker/go.mod
+          cache-dependency-path: services/tile-worker/go.sum
+      - run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./... && go vet -tags=integration ./...
+      - name: Unit tests
+        run: go test -race ./...
+      - name: testcontainers-go integration tests
+        run: go test -race -tags=integration ./...
+
+  terraform:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/terraform
+    steps:
+      - uses: actions/checkout@v5
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate
+      # No plan/apply in CI: AGENTS.md requires a human to review `make tf-plan` and approve applies.
+
+  k8s:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Render kustomize overlays
+        run: kubectl kustomize deploy/k8s/overlays/dev > /dev/null
+
+  build-push:
+    # Runs only on main, and only once the AWS_ROLE_ARN repository variable is set
+    # (value: `terraform output github_ci_role_arn`). Uses GitHub OIDC: no AWS keys in GitHub.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AWS_ROLE_ARN != ''
+    needs: [test-java, test-go, terraform, k8s]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      matrix:
+        service: [ingestion-api, tile-worker]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - name: Build and push
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/pointflow/${{ matrix.service }}
+        run: |
+          docker build -t "$IMAGE:${GITHUB_SHA}" -t "$IMAGE:latest" services/${{ matrix.service }}
+          docker push "$IMAGE:${GITHUB_SHA}"
+          docker push "$IMAGE:latest"
+
+  gitops-bump:
+    # GitOps: record the new image tags in deploy/k8s; ArgoCD syncs the cluster from git.
+    needs: build-push
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: aws-actions/configure-aws-credentials@v5
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - name: Set image tags
+        working-directory: deploy/k8s/overlays/dev
+        run: |
+          for svc in ingestion-api tile-worker; do
+            kustomize edit set image "pointflow/${svc}=${{ steps.ecr.outputs.registry }}/pointflow/${svc}:${GITHUB_SHA}"
+          done
+      - name: Commit
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add deploy/k8s/overlays/dev/kustomization.yaml
+          git diff --cached --quiet && exit 0
+          git commit -m "deploy(dev): images ${GITHUB_SHA::7} [skip ci]"
+          git push
