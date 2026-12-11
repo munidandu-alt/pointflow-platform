@@ -30,6 +30,7 @@ coverage.out
 # local data (LiDAR files stay on disk, never in git)
 .seed/
 data/
+data/dales/
 *.las
 !**/testdata/*.las
 

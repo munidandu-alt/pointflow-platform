@@ -86,8 +86,7 @@ services:
     entrypoint: >
       /bin/sh -c "
       for t in pointflow.survey.uploaded:3 pointflow.tile.processed:3 pointflow.tile.dlq:1; do
-        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists
-          --topic $${t%%:*} --partitions $${t##*:} --replication-factor 1;
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic $${t%%:*} --partitions $${t##*:} --replication-factor 1;
       done &&
       /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --list
       "
