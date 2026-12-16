@@ -16,7 +16,7 @@ services:
       POSTGRES_USER: pointflow
       POSTGRES_PASSWORD: pointflow   # dev-only
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
@@ -32,8 +32,8 @@ services:
       MINIO_ROOT_USER: minioadmin       # dev-only
       MINIO_ROOT_PASSWORD: minioadmin   # dev-only
     ports:
-      - "9000:9000"
-      - "9001:9001"
+      - "127.0.0.1:9000:9000"
+      - "127.0.0.1:9001:9001"
     volumes:
       - miniodata:/data
 
@@ -53,7 +53,7 @@ services:
     image: apache/kafka:3.8.1
     hostname: kafka
     ports:
-      - "29092:29092"
+      - "127.0.0.1:29092:29092"
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
@@ -113,7 +113,7 @@ services:
       POINTFLOW_S3_ACCESS_KEY: minioadmin
       POINTFLOW_S3_SECRET_KEY: minioadmin
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
 
   tile-worker:
     profiles: ["apps"]

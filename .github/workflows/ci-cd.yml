@@ -74,6 +74,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+      - name: Check local port bindings and demo output
+        run: bash scripts/test-local.sh
       - name: Render kustomize overlays
         run: kubectl kustomize deploy/k8s/overlays/dev > /dev/null
 

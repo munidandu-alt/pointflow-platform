@@ -4,6 +4,10 @@
 !.env.example
 *.pem
 *.key
+*.p12
+*.pfx
+*.jks
+*.keystore
 .aws/
 credentials
 
@@ -14,6 +18,9 @@ credentials
 *.tfplan
 tfplan
 *.tfvars
+*.tfvars.json
+*.tfplan.json
+tfplan.json
 !*.tfvars.example
 crash.log
 .terraform.lock.hcl.bak
@@ -32,6 +39,7 @@ coverage.out
 data/
 data/dales/
 *.las
+*.laz
 !**/testdata/*.las
 
 # editors / os

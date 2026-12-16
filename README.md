@@ -1,136 +1,101 @@
 # PointFlow Platform
 
-LiDAR powerline-corridor processing: upload a `.las` survey, split it into spatial tiles, measure
-vegetation-to-conductor clearance, and get a risk report.
+PointFlow checks a classified LiDAR survey for vegetation close to power lines. Upload a `.las` file, choose a clearance threshold in metres, and retrieve a report with flagged points, risk zones and the highest severity in the survey.
 
-```
-client ──POST /api/v1/surveys──────────▶ ingestion-api ──presigned PUT URL──▶ client ──PUT .las──▶ S3 / MinIO
-client ──POST /api/v1/surveys/{id}/confirm▶ ingestion-api ──pointflow.survey.uploaded──▶ tile-worker
-                                                                                      │ stream .las from S3
-                                                                                      │ tile (errgroup pool)
-                                                                                      │ clearance per tile
-            ingestion-api ◀──────────── pointflow.tile.processed (one per tile) ──────┘   failures → pointflow.tile.dlq
-client ──GET /api/v1/surveys/{id}/report▶ ingestion-api (Postgres + PostGIS)
-```
+The [Spring Boot API](services/ingestion-api) manages uploads and reports. The [Go worker](services/tile-worker) partitions the point cloud and calculates clearances. They exchange [Kafka events](contracts/events.md), so clients can poll for progress while the worker runs.
 
-| Component | Path | Stack |
-|---|---|---|
-| Event contracts (source of truth) | [`contracts/events.md`](contracts/events.md) | JSON over Kafka, key = `surveyId` |
-| Ingestion API | [`services/ingestion-api`](services/ingestion-api) | Java 21, Spring Boot 3.5, Maven Wrapper, JDBC + Flyway, AWS SDK v2, spring-kafka |
-| Tile worker | [`services/tile-worker`](services/tile-worker) | Go 1.27, kafka-go, aws-sdk-go-v2, errgroup, testcontainers-go |
-| AWS infra | [`infra/terraform`](infra/terraform) | S3, ECR, RDS Postgres 16, ECS Fargate, IAM (+ GitHub OIDC), $20 Budget — ap-southeast-2 |
-| GitOps | [`deploy/k8s`](deploy/k8s) | Kustomize base/overlays + ArgoCD `Application` |
-| CI/CD | [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml) | test → build/push to ECR → bump image tags for ArgoCD |
+## Run a sample survey
 
-AI agents: read [`AGENTS.md`](AGENTS.md) (imported by `CLAUDE.md` and `GEMINI.md`).
-
-## Quick start
-
-Prereqs: Docker, Java 21, Go 1.27+, GNU make (Windows: `winget install ezwinports.make`, run from Git Bash),
-`jq` for `make seed`, Terraform ≥ 1.6 for infra.
+Use Docker with Compose, Go 1.27+, GNU Make, Bash, `curl` and `jq`. On Windows, run the commands in Git Bash. The demo uses synthetic data and local services. You do not need an AWS account.
 
 ```bash
-make up          # PostGIS 16, MinIO, Kafka 3.8 (KRaft) + bucket and topics
-make test        # Java + Go suites (Testcontainers needs Docker running)
-
-# run the API on the host (talks to localhost:29092 / :5432 / :9000)
-cd services/ingestion-api && ./mvnw spring-boot:run
-
-# or run everything in containers
 docker compose --profile apps up -d --build
-
-make seed        # generate a synthetic corridor .las and push it through the API
-make down
+docker compose --profile apps ps
 ```
 
-| Service | From host | From containers |
-|---|---|---|
-| Kafka | `localhost:29092` | `kafka:9092` |
-| PostGIS | `localhost:5432` (pointflow/pointflow) | `postgis:5432` |
-| MinIO API / console | `localhost:9000` / `localhost:9001` (minioadmin/minioadmin) | `minio:9000` |
-| ingestion-api | `localhost:8080` | `ingestion-api:8080` |
-
-All credentials above are **local dev only**.
-
-Local LiDAR files: put them in `./data/dales/` (git-ignored); the `tile-worker` container sees them
-read-only at `/data/dales`.
-
-### Make targets
-
-| Target | What it does |
-|---|---|
-| `up` / `down` | start / stop the local stack |
-| `test` | `test-java` + `test-go` |
-| `test-java` | `./mvnw verify` — unit tests (`*Test`) + Testcontainers ITs (`*IT`: PostGIS, Kafka, MinIO) |
-| `test-go` | `go vet`, unit tests, then `-tags=integration` testcontainers-go tests (`-race` when cgo is available) |
-| `seed` | `go run ./cmd/lasgen` + `scripts/seed.sh` (create → upload → confirm → poll report) |
-| `tf-plan` | `terraform init && terraform plan -out=tfplan` |
-| `tf-apply` | applies **only** the saved `tfplan`, after an explicit `yes` |
-| `tf-destroy` | shows a destroy plan, requires typing `destroy` |
-
-## API
-
-```http
-POST /api/v1/surveys
-{"utilityId":"ausnet","corridorName":"Kinglake 66kV","tileGridSizeMeters":50,"clearanceThresholdMeters":3}
-→ 201 {"surveyId", "status":"PENDING_UPLOAD", "s3Bucket", "s3Key", "uploadUrl", "uploadMethod":"PUT", "uploadUrlExpiresAt"}
-
-PUT <uploadUrl>   (raw .las bytes, straight to S3/MinIO)
-
-POST /api/v1/surveys/{id}/confirm
-→ 202 {"surveyId", "eventId", "status":"UPLOADED"}   idempotent: same eventId, published once
-→ 409 if the object is not in the bucket yet, 404 unknown survey
-
-GET /api/v1/surveys/{id}/report
-→ 200 {"status": PENDING_UPLOAD|UPLOADED|PROCESSING|COMPLETE, "totalTiles", "tilesProcessed",
-       "pointCount", "encroachmentCount", "maxRiskSeverity", "riskZones":[{tileIndex,minX,minY,maxX,maxY,minClearanceMeters,classification}]}
-```
-
-Idempotency: `confirm` locks the survey row and stores the `eventId`; the `pointflow.tile.processed`
-consumer records every `eventId` in `processed_events` in the same transaction as its side effects, so
-redeliveries are no-ops. Poison/failed records go to `pointflow.tile.dlq` with the `dlq.*` headers from
-the contract.
-
-## Your TODOs (tile-worker)
-
-Three core functions are intentionally left as `TODO(human)` stubs that return `ErrNotImplemented`.
-Their tests already exist and **skip** until you implement them, then turn into real assertions:
-
-| # | Function | Tests |
-|---|---|---|
-| (a) | `SplitIntoTiles` in `services/tile-worker/internal/tiling/tiler.go` — errgroup bounded worker pool | `internal/tiling/tiler_test.go` |
-| (b) | `CheckTile` in `services/tile-worker/internal/clearance/clearance.go` — vegetation clearance per tile | `internal/clearance/clearance_test.go` |
-| (c) | `(*Consumer).Run` in `services/tile-worker/internal/consumer/consumer.go` — manual commit, 3-try backoff, DLQ | `internal/consumer/consumer_test.go`, `internal/consumer/consumer_integration_test.go` |
-
-Each stub's doc comment is the spec. Run `go test ./internal/... -v` to watch the `SKIP`s turn into `PASS`es.
-
-## MinIO images
-
-MinIO stopped publishing the `minio/minio` and `minio/mc` images (Docker Hub and Quay). PointFlow uses
-the community-maintained Pigsty builds, pinned: `pgsty/minio:RELEASE.2026-08-04T00-00-00Z` and
-`pgsty/mc:RELEASE.2026-12-07T07-00-00Z` (drop-in: same entrypoint and API). Every reference is overridable:
-
-| Where | Variable |
-|---|---|
-| `docker-compose.yml` | `MINIO_IMAGE`, `MC_IMAGE` (env or `.env`) |
-| Java ITs, Go integration tests | `TC_MINIO_IMAGE` |
-| GitHub Actions | repository variable `TC_MINIO_IMAGE` |
-
-## AWS (ap-southeast-2)
+Wait for the API to start. Once `curl -fsS http://localhost:8080/actuator/health` reports `UP`, run this from the repository root.
 
 ```bash
-cp infra/terraform/terraform.tfvars.example infra/terraform/terraform.tfvars   # set budget_alert_email
-aws sso login            # or any credential source — never commit keys
-make tf-plan             # review the plan
-make tf-apply            # only after you've approved the plan
+make seed
 ```
 
-Cost notes for the **$20/month** budget: default VPC with public subnets (no NAT gateway, no ALB),
-`db.t4g.micro` single-AZ RDS, 7-day log retention, ECS services created with `desired_count = 0`
-(scale up deliberately). Kafka (MSK) is **not** provisioned — it would exceed the budget; point
-`kafka_bootstrap_servers` at an external/serverless cluster. The budget emails at 80% / 100% actual
-and 100% forecast.
+The [generator](services/tile-worker/cmd/lasgen/main.go) builds a 300 m corridor with three wires and 40 trees. The [demo script](scripts/seed.sh) creates a survey, uploads the file to MinIO, confirms the upload and polls for the report.
 
-CI deploys: after `apply`, set the repository variable `AWS_ROLE_ARN` to `terraform output github_ci_role_arn`.
-Pushes to `main` then build both images, push them to ECR via GitHub OIDC, and commit the new tags to
-`deploy/k8s/overlays/dev`, which ArgoCD (`deploy/k8s/argocd/`) syncs.
+With the default seed of 42, a 50 m grid and a 3 m threshold, the worker produces these results.
+
+| Points | Nonempty tiles | Points below threshold | Risk zones | Highest severity |
+| ---: | ---: | ---: | ---: | --- |
+| 36,164 | 14 | 324 | 10 | `CRITICAL` |
+
+If the report is still pending after a minute, check `docker compose --profile apps logs tile-worker ingestion-api`. Use the printed survey ID to fetch the report again. Run `make down` to stop the stack and retain the data volumes.
+
+## How the report is built
+
+| Request | Result |
+| --- | --- |
+| `POST /api/v1/surveys` | Returns `201`, a survey ID, a temporary `uploadUrl` and its expiry. The initial status is `PENDING_UPLOAD`. |
+| `PUT` to the returned URL | Sends the raw LAS bytes directly to S3 or MinIO. Keep this URL private until it expires. |
+| `POST /api/v1/surveys/{id}/confirm` | Checks that the object exists, records the event ID and publishes `pointflow.survey.uploaded`. Returns `202` on success, `409` if the upload is missing or `404` for an unknown ID. |
+| `GET /api/v1/surveys/{id}/report` | Returns processing status, tile progress, point counts, maximum severity and the bounding boxes and minimum clearances of risk zones. |
+
+For example, the sample uses this request body when it creates a survey.
+
+```json
+{
+  "utilityId": "demo-utility",
+  "corridorName": "Demo 66kV Corridor",
+  "tileGridSizeMeters": 50,
+  "clearanceThresholdMeters": 3
+}
+```
+
+Repeated confirmations return the stored event ID. The [consumer](services/tile-worker/internal/consumer/consumer.go) makes up to three processing attempts and commits its offset only after writing results or a dead-letter record. The [worker](services/tile-worker/internal/pipeline/pipeline.go) assigns each tile a deterministic event ID. The [API](services/ingestion-api/src/main/java/com/pointflow/ingestion/service/TileResultService.java) records that ID and updates the report in one transaction, so redelivery does not inflate counts.
+
+### How to interpret the result
+
+The [clearance check](services/tile-worker/internal/clearance/clearance.go) compares vegetation points (LAS classes 3–5) with conductor points (class 14) in **the same tile**. A 3D spatial index narrows the search. A point is flagged when the nearest conductor is strictly closer than the threshold.
+
+- A conductor just across a tile boundary can be missed. Changing grid size can therefore change the result.
+- The worker measures distances to sampled points. Gaps in the survey or incorrect classifications affect the report.
+- Use uncompressed LAS data with coordinates in metres. The worker reads the point set into memory before [tiling](services/tile-worker/internal/tiling/tiler.go).
+
+Use the report for initial screening. Verify any result independently before making field decisions.
+
+## Development and tests
+
+```bash
+bash scripts/test-local.sh  # Verify local ports and demo output without starting services
+make test-java   # JDK 21, Maven Wrapper, unit tests and Testcontainers integration tests
+make test-go     # go vet, unit tests and integration tests
+make test        # both suites
+```
+
+Docker must be running for the integration tests. For a quick worker check without Docker, run `go test ./...` from `services/tile-worker`.
+
+To develop the API on the host, run `make up` for infrastructure, then `cd services/ingestion-api` and `./mvnw spring-boot:run`. This starts the API alone. Completing a survey also requires a worker. Use the Compose demo above for the full flow.
+
+| Service | On the host | Inside Compose |
+| --- | --- | --- |
+| API | `localhost:8080` | `ingestion-api:8080` |
+| Kafka | `localhost:29092` | `kafka:9092` |
+| PostGIS | `localhost:5432` | `postgis:5432` |
+| MinIO API / console | `localhost:9000` / `localhost:9001` | `minio:9000` / `minio:9001` |
+
+[Docker Compose](docker-compose.yml) binds published ports to `127.0.0.1`. The API has no built-in user authentication. Keep the demo on a trusted machine and use the example credentials only with local services. Keep real surveys in the ignored `data/` directory. The worker mounts `data/dales/` read-only at `/data/dales`.
+
+Compose uses pinned Pigsty MinIO images. Override `MINIO_IMAGE` and `MC_IMAGE` for local containers or `TC_MINIO_IMAGE` for Testcontainers and CI. The [example environment file](.env.example) contains development defaults.
+
+## Optional infrastructure
+
+[Terraform](infra/terraform) defines S3, ECR, RDS PostgreSQL, ECS Fargate, IAM and billing alerts in `ap-southeast-2`. Use Terraform 1.6 or later with a configured AWS profile. Keep credentials, state, plans and real variable files out of Git.
+
+```bash
+cp infra/terraform/terraform.tfvars.example infra/terraform/terraform.tfvars
+# Set budget_alert_email and kafka_bootstrap_servers in your local file.
+aws sso login
+make tf-plan
+```
+
+Review the saved plan before using `make tf-apply`. The default US$20 monthly budget sends alerts and does not cap charges. ECS starts with zero desired tasks. RDS and other provisioned resources can still incur costs. Kafka must be supplied separately. `make tf-destroy` previews a teardown and asks for confirmation.
+
+The [CI workflow](.github/workflows/ci-cd.yml) tests both services, validates Terraform and renders the [Kubernetes overlay](deploy/k8s/overlays/dev). On pushes to `main`, setting the `AWS_ROLE_ARN` repository variable enables OIDC authentication, image publishing to ECR and an image-tag update for [Argo CD](deploy/k8s/argocd).

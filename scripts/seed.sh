@@ -14,9 +14,10 @@ echo "==> creating survey"
 resp=$(curl -fsS -X POST "$API_URL/api/v1/surveys" \
   -H 'Content-Type: application/json' \
   -d '{"utilityId":"demo-utility","corridorName":"Demo 66kV Corridor","tileGridSizeMeters":50,"clearanceThresholdMeters":3}')
-echo "$resp" | jq .
-survey_id=$(echo "$resp" | jq -r .surveyId)
-upload_url=$(echo "$resp" | jq -r .uploadUrl)
+# The presigned URL authorises a PUT. Keep it out of demo output and shared logs.
+jq '{surveyId, status, uploadUrlExpiresAt}' <<<"$resp"
+survey_id=$(jq -er .surveyId <<<"$resp")
+upload_url=$(jq -er .uploadUrl <<<"$resp")
 
 echo "==> uploading $LAS_FILE"
 curl -fsS -X PUT --upload-file "$LAS_FILE" "$upload_url" >/dev/null
@@ -32,4 +33,4 @@ for _ in $(seq 1 30); do
   [ "$status" = "COMPLETE" ] && { echo "$report" | jq .; exit 0; }
   sleep 2
 done
-echo "report not complete yet (tile-worker TODOs implemented and running?)"
+echo "Report still pending. Check the tile-worker logs and query /api/v1/surveys/$survey_id/report again."
